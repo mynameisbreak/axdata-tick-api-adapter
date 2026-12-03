@@ -105,6 +105,12 @@ curl http://127.0.0.1:8666/tick/health
 - 配置校验脚本：`python3 scripts/validate_panel_config.py tick-stock-panel.yaml`（内置面板必填字段规则，部署前预检，避免校验静默失败）
 - AI 部署提示词：[`docs/deploy-ai-prompt.md`](./docs/deploy-ai-prompt.md)（标准部署步骤与验证命令，可直接投喂 AI 助手执行部署）
 
+**上游同步**：
+
+- 同步脚本：`python scripts/sync_upstream.py`（默认只检查，`--apply` 才写入；`--offline` 使用本地已有的 `upstream/main`）
+- 当前同步点：AxData `f8ce3ce`（v0.1.4，2026-09-16），记录在 `.upstream-sync.json`
+- 冲突策略：三方比较（baseline / 本地 / 上游）后，本地适配层（`/tick/*`、面板配置、部署脚本、README）与上游同改的文件只报告不覆盖，人工合并后重跑
+
 ---
 
 ## 附：上游 AxData 项目说明
