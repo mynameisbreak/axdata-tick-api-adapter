@@ -1,6 +1,6 @@
 name: axdata_tick
 display_name: AxData（通达信实时 + 本地数据仓）
-version: 0.1.5
+version: 0.1.6
 plugin_api_version: 1
 runtime: python
 entry: provider:Provider

@@ -374,6 +374,59 @@ class TestDailyMapping:
             assert frame["close"][0] == 1485.0
 
 
+class TestChunkCallback:
+    def test_two_arg_callback_receives_done_and_total(self, provider_mod) -> None:
+        """面板的 on_chunk_done 是 (done, total)：必须按两参调用，否则日常同步会崩。"""
+
+        frame = FakeFrame(
+            [
+                {
+                    "instrument_id": "600519.SH",
+                    "trade_time": "2026-01-05T00:00:00+08:00",
+                    "open": 1,
+                    "high": 2,
+                    "low": 1,
+                    "close": 2,
+                    "volume": 10,
+                    "amount": 1000,
+                }
+            ]
+        )
+        client = FakeClient(payload={"stock_kline_daily_tdx": frame})
+        _install(provider_mod, client)
+        calls: list[tuple[int, int]] = []
+
+        provider_mod.Provider().get_daily(
+            ["600519.SH", "000001.SZ"],
+            on_chunk_done=lambda done, total: calls.append((done, total)),
+        )
+
+        assert calls == [(2, 2)]
+
+    def test_single_arg_callback_still_works(self, provider_mod) -> None:
+        frame = FakeFrame(
+            [
+                {
+                    "instrument_id": "600519.SH",
+                    "trade_time": "2026-01-05T00:00:00+08:00",
+                    "open": 1,
+                    "high": 2,
+                    "low": 1,
+                    "close": 2,
+                    "volume": 10,
+                    "amount": 1000,
+                }
+            ]
+        )
+        client = FakeClient(payload={"stock_kline_daily_tdx": frame})
+        _install(provider_mod, client)
+        seen: list[int] = []
+        provider_mod.Provider().get_daily(
+            ["600519.SH"], on_chunk_done=seen.append
+        )
+        assert seen == [1]
+
+
 class TestRealtimeMapping:
     def test_change_pct_is_decimal(self, provider_mod) -> None:
         snapshot = FakeFrame(

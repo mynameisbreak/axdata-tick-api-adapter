@@ -24,6 +24,7 @@
 
 from __future__ import annotations
 
+import inspect
 import logging
 import math
 import os
@@ -418,6 +419,23 @@ def _run_parallel(
     return data, failed
 
 
+def _notify_chunk(
+    callback: Callable[..., None] | None, done: int, total: int
+) -> None:
+    """进度回调兼容：面板期望 ``(done, total)``，也接受单参 ``(done)``。"""
+
+    if callback is None:
+        return
+    try:
+        arity = len(inspect.signature(callback).parameters)
+    except (TypeError, ValueError):  # 内建/不可内省的 callable
+        arity = 1
+    if arity >= 2:
+        callback(done, total)
+    else:
+        callback(done)
+
+
 def _name_map(client: Any) -> dict[str, str]:
     """股票简称映射（``instrument_id -> name``），带进程内 TTL 缓存。
 
@@ -606,10 +624,11 @@ class Provider:
         start_time: datetime | None = None,
         end_time: datetime | None = None,
         asset_type: str = "stock",
-        on_chunk_done: Callable[[int], None] | None = None,
+        on_chunk_done: Callable[..., None] | None = None,
     ) -> pl.DataFrame:
         client = get_client()
         rows: list[dict[str, Any]] = []
+        done = 0
 
         def fetch_one(symbol: str) -> list[dict[str, Any]]:
             code = _normalize_code(symbol)
@@ -651,8 +670,8 @@ class Provider:
                 raise _provider_error_class()(
                     f"axdata daily 全部失败：{', '.join(failed[:5])}"
                 )
-            if on_chunk_done is not None:
-                on_chunk_done(len(chunk_rows))
+            done += len(chunk)
+            _notify_chunk(on_chunk_done, done, len(symbols))
         return _as_frame(
             rows, ["symbol", "date", "open", "high", "low", "close", "volume", "amount"]
         )
@@ -695,7 +714,7 @@ class Provider:
         start_time: datetime | None = None,
         end_time: datetime | None = None,
         asset_type: str = "stock",
-        on_chunk_done: Callable[[int], None] | None = None,
+        on_chunk_done: Callable[..., None] | None = None,
     ) -> pl.DataFrame:
         """本地 parquet ``adj_factor`` 累积因子 → 面板 ex_factor 事件行。
 
@@ -707,6 +726,7 @@ class Provider:
 
         client = get_client()
         rows: list[dict[str, Any]] = []
+        done = 0
         for chunk in _chunks(symbols, _MAX_BATCH_SYMBOLS):
             for symbol in chunk:
                 code = _normalize_code(symbol)
@@ -717,8 +737,8 @@ class Provider:
                     continue
                 events = self._adj_events(code, _records(result), start_time, end_time)
                 rows.extend(events)
-                if on_chunk_done is not None and events:
-                    on_chunk_done(len(events))
+                done += 1
+                _notify_chunk(on_chunk_done, done, len(symbols))
         return _as_frame(rows, ["symbol", "trade_date", "ex_factor"])
 
     @staticmethod
@@ -764,11 +784,12 @@ class Provider:
         start_time: datetime | None = None,
         end_time: datetime | None = None,
         asset_type: str = "stock",
-        on_chunk_done: Callable[[int], None] | None = None,
+        on_chunk_done: Callable[..., None] | None = None,
         freq: str = "1m",
     ) -> pl.DataFrame:
         period = freq if freq in _FREQS else "1m"
         rows: list[dict[str, Any]] = []
+        done = 0
         for chunk in _chunks(symbols, _MAX_BATCH_SYMBOLS):
             chunk_rows, failed = _run_parallel(
                 chunk,
@@ -781,8 +802,8 @@ class Provider:
                 raise _provider_error_class()(
                     f"axdata minute 全部失败：{', '.join(failed[:5])}"
                 )
-            if on_chunk_done is not None:
-                on_chunk_done(len(chunk_rows))
+            done += len(chunk)
+            _notify_chunk(on_chunk_done, done, len(symbols))
         return _as_frame(
             rows,
             [
