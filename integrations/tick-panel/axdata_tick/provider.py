@@ -187,6 +187,9 @@ def _records(result: Any) -> list[dict[str, Any]]:
         return [{k: _sanitize(v) for k, v in row.items()} for row in result]
     if isinstance(result, dict):
         return [{k: _sanitize(v) for k, v in result.items()}]
+    records = getattr(result, "records", None)
+    if isinstance(records, list):
+        return [{k: _sanitize(v) for k, v in row.items()} for row in records]
     if hasattr(result, "to_dict"):
         try:
             rows = result.to_dict(orient="records")
@@ -241,24 +244,119 @@ def _discover_data_root() -> str | None:
     return None
 
 
+class _CoreCaller:
+    """axdata_core.request_interface 的薄封装。
+
+    冻结/打包宿主（如 TSP 桌面版）没有 requests 时，直接走 axdata_core
+    即可完成本地接口调度，避免把整个 SDK 依赖链搬进宿主环境。
+    """
+
+    def __init__(self, data_root: Path | None = None) -> None:
+        self.data_root = data_root
+
+    def call(
+        self,
+        interface: str,
+        fields: list[str] | None = None,
+        **params: Any,
+    ) -> Any:
+        from axdata_core import request_interface
+
+        kwargs: dict[str, Any] = {}
+        if self.data_root is not None:
+            kwargs["data_root"] = str(self.data_root)
+        result = request_interface(
+            interface,
+            params={key: value for key, value in params.items() if value is not None},
+            fields=fields,
+            persist=False,
+            **kwargs,
+        )
+        return getattr(result, "records", result)
+
+    def query(
+        self,
+        name: str,
+        fields: str | list[str] | tuple[str, ...] | None = None,
+        **params: Any,
+    ) -> Any:
+        """与 ``AxDataClient.query`` 同形，便于无缝替换 SDK 客户端。"""
+
+        if isinstance(fields, str):
+            fields = [fields]
+        try:
+            return self.call(name, fields=list(fields) if fields else None, **params)
+        except Exception:
+            # 本地 parquet 表（daily/adj_factor/stock_basic_exchange）不是接口，
+            # 冻结宿主已设置 data_root 时改走 query_table。
+            if self.data_root is None:
+                raise
+            from axdata_core import query_table
+
+            frame = query_table(
+                name,
+                root=str(self.data_root),
+                fields=list(fields) if fields else None,
+                filters={key: value for key, value in params.items() if value is not None},
+            )
+            if hasattr(frame, "to_dict"):
+                return frame.to_dict(orient="records")
+            return frame
+
+    def adj_factor(
+        self,
+        fields: str | list[str] | tuple[str, ...] | None = None,
+        **params: Any,
+    ) -> Any:
+        """本地 ``adj_factor`` 表（累积复权因子）。"""
+
+        return self.query("adj_factor", fields=fields, **params)
+
+    def stock_basic_exchange(
+        self,
+        fields: str | list[str] | tuple[str, ...] | None = None,
+        **params: Any,
+    ) -> Any:
+        """交易所口径股票列表。"""
+
+        return self.query("stock_basic_exchange", fields=fields, **params)
+
+    def close(self) -> None:  # pragma: no cover - 无持有连接
+        return None
+
+
 def get_client() -> Any:
-    """进程内单例 AxDataClient（首次调用才建立连接）。"""
+    """进程内单例调用器（首次调用才建立连接）。
+
+    优先 axdata_core.request_interface（纯 Python，无 requests 依赖）；
+    宿主已装完整 SDK 时回退 AxDataClient。
+    """
 
     with _client_lock:
         if "client" not in _client_holder:
-            try:
-                from axdata import AxDataClient
-            except Exception as exc:  # pragma: no cover - 部署缺依赖
-                raise _provider_error_class()(
-                    "axdata 未安装：请在面板后端环境执行 pip install axdata"
-                ) from exc
             data_root = _discover_data_root()
-            _client_holder["client"] = (
-                AxDataClient(data_root=data_root) if data_root else AxDataClient()
-            )
-            logger.info(
-                "axdata provider client ready (data_root=%s)", data_root or "default"
-            )
+            try:
+                from axdata_core import request_interface  # noqa: F401
+            except Exception:
+                try:
+                    from axdata import AxDataClient
+                except Exception as exc:  # pragma: no cover - 部署缺依赖
+                    raise _provider_error_class()(
+                        "axdata_core 未安装：请在面板后端环境执行 pip install axdata"
+                    ) from exc
+                _client_holder["client"] = (
+                    AxDataClient(data_root=data_root) if data_root else AxDataClient()
+                )
+                logger.info(
+                    "axdata provider client ready via SDK (data_root=%s)",
+                    data_root or "default",
+                )
+            else:
+                _client_holder["client"] = _CoreCaller(data_root=data_root)
+                logger.info(
+                    "axdata provider client ready via axdata_core (data_root=%s)",
+                    data_root or "default",
+                )
         return _client_holder["client"]
 
 
@@ -273,6 +371,19 @@ def reset_client() -> None:
             close()
         except Exception:  # pragma: no cover - 关闭失败不影响退出
             logger.debug("axdata client close failed", exc_info=True)
+
+
+def _list_instruments_rows(client: Any, fields: list[str] | None = None) -> list[dict[str, Any]]:
+    """股票列表：优先通达信全量代码表，回退本地 ``stock_basic_exchange`` 表。
+
+    冻结宿主通常没有本地数据仓，``stock_basic_exchange`` 不可用；
+    ``stock_codes_tdx`` 是 TDX 源包提供的接口，无仓也能枚举全市场。
+    """
+
+    try:
+        return _records(client.call("stock_codes_tdx", fields=fields))
+    except Exception:
+        return _records(client.query("stock_basic_exchange", fields=fields))
 
 
 def _run_parallel(
@@ -725,7 +836,7 @@ class Provider:
         self, symbols: list[str] | None = None, count: int = 3
     ) -> pl.DataFrame:
         client = get_client()
-        basics = _records(client.stock_basic_exchange(fields=["instrument_id"]))
+        basics = _list_instruments_rows(client, ["instrument_id"])
         codes = [
             row["instrument_id"]
             for row in basics
@@ -754,7 +865,7 @@ class Provider:
     def get_realtime(self) -> list[dict[str, Any]]:
         try:
             client = get_client()
-            basics = _records(client.stock_basic_exchange(fields=["instrument_id"]))
+            basics = _list_instruments_rows(client, ["instrument_id"])
             codes = [row["instrument_id"] for row in basics if row.get("instrument_id")]
         except Exception as exc:
             logger.warning("axdata realtime 枚举股票列表失败：%s", exc)
@@ -906,21 +1017,27 @@ class Provider:
         client = get_client()
         fields = ["instrument_id", "name", "exchange", "list_date", "market"]
         try:
-            rows = _records(client.stock_basic_exchange(fields=fields))
+            rows = _list_instruments_rows(client, fields)
         except Exception:
-            rows = _records(client.stock_basic_exchange(fields=["instrument_id", "name"]))
+            rows = _list_instruments_rows(client, ["instrument_id", "name"])
         out: list[dict[str, Any]] = []
         for row in rows:
             code = row.get("instrument_id")
             if not code:
                 continue
+            listed = _to_date(row.get("list_date") or row.get("listing_date"))
             out.append(
                 {
                     "symbol": code,
                     "name": row.get("name"),
                     "exchange": row.get("exchange") or _exchange_of(code),
                     "asset_type": asset_type,
-                    "list_date": _to_date(row.get("list_date")),
+                    "list_date": listed,
+                    # 面板标的信息契约（缺失字段显式 None，避免整表补全警告）
+                    "listing_date": listed,
+                    "total_shares": None,
+                    "float_shares": None,
+                    "tick_size": None,
                     "status": None,
                 }
             )
@@ -970,10 +1087,15 @@ def check() -> tuple[bool, str]:
     """plugin.yaml 的 availability 检查：只判断 axdata 是否可导入。"""
 
     try:
-        import axdata  # noqa: F401
-    except Exception as exc:
-        return False, (
-            f"未安装 axdata（{type(exc).__name__}）。请在面板后端环境执行 "
-            "pip install axdata 后重启。"
-        )
-    return True, "axdata SDK 可导入"
+        from axdata_core import request_interface  # noqa: F401
+    except Exception:
+        try:
+            import axdata  # noqa: F401
+        except Exception as exc:
+            return False, (
+                f"未安装 axdata_core / axdata（{type(exc).__name__}）。"
+                "请把 axdata_core 包复制进面板的 _internal 目录，"
+                "或在面板后端环境执行 pip install axdata 后重启。"
+            )
+        return True, "axdata SDK 可导入"
+    return True, "axdata_core 可导入（进程内直连接口调度）"

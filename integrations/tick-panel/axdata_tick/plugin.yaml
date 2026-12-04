@@ -1,6 +1,6 @@
 name: axdata_tick
 display_name: AxData（通达信实时 + 本地数据仓）
-version: 0.1.0
+version: 0.1.4
 plugin_api_version: 1
 runtime: python
 entry: provider:Provider
@@ -19,17 +19,19 @@ datasets:
   - realtime
   - depth5
   - financial
-api_key_env: null
 hidden: false
 install_hint: |
-  本插件在面板后端进程内直接调用 axdata SDK，不需要额外运行 HTTP 服务。
+  本插件在面板后端进程内直接调用 axdata_core，不需要额外运行 HTTP 服务。
 
-  1. 在面板后端所在 Python 环境安装 SDK：pip install axdata
-  2. realtime / minute / daily / depth5 / financial 只走网络行情源，无需本地数据仓
-  3. adj_factor 读取 AxData 本地 parquet 数据仓：设置 AXDATA_DATA_DIR（或
-     AXDATA_DATA_ROOT）指向 data 目录，并用 axdata 的采集命令同步 adj_factor 表；
-     数据仓未就绪时该数据集返回空表，不影响其他数据集
-  4. 安装 ZIP 后重启面板后端使其生效
+  1. 标准 Python 后端：pip install axdata（会带上 axdata_core 与 TDX 源包）
+  2. 冻结/打包宿主（如 TSP 桌面版）没有 pip，需把三份纯 Python 包复制进
+     _internal 目录：axdata_core、axdata_source_tdx、axdata_source_tdx_ext。
+     缺 axdata_source_tdx 时只有 financial 可用，daily/minute/realtime/depth5
+     会报「TDX 插件未安装或不可用」
+  3. realtime / minute / daily / depth5 / financial 走网络行情源，无需本地数据仓
+  4. adj_factor 读取 AxData 本地 parquet 数据仓：设置 AXDATA_DATA_DIR（或
+     AXDATA_DATA_ROOT）指向 data 目录；数据仓未就绪时返回空表，不影响其他数据集
+  5. 安装 ZIP 后重启面板后端使其生效
 description: |
   AxData 是一套本地优先的量化数据平台，同时提供通达信实时行情与本地 parquet 数据仓。
   本插件把它接成 tick-stock-panel 的进程内数据源，不再需要单独的 FastAPI 适配服务。
@@ -42,13 +44,10 @@ description: |
   | adj_factor | 本地 adj_factor 表 | 累积因子还原为除权事件 |
   | depth5 | stock_order_book_tdx | 真实五档盘口 |
   | financial | stock_financial_report_sina | 资产负债表 / 利润表 / 现金流量表长表 |
-usage_notes: |
-  - symbol 一律带后缀：600519.SH、000001.SZ、830799.BJ。
-  - change_pct 输出小数制（-0.01 表示 -1%）；SDK 原始值为百分数，插件已 /100。
-  - daily 为不复权价，volume 单位为手，amount 单位为元；分钟线同为手/元。
-  - 复权信息只由 adj_factor 数据集提供，请不要把 daily 当成复权价。
-  - 财务数据为长表（每个报告期 + 每个报表项目一行），table 支持
-    balance / income / cashflow 及其中文名称。
-  - 单次批量上限 100 个 symbol；全市场实时快照按 100 只一批并发抓取。
-homepage: https://github.com/electkismet/AxData
-homepage_label: AxData 上游仓库
+usage_notes:
+- "symbol 一律带后缀：600519.SH、000001.SZ、830799.BJ。"
+- "change_pct 输出小数制（-0.01 表示 -1%）；SDK 原始值为百分数，插件已 /100。"
+- "daily 为不复权价，volume 单位为手，amount 单位为元；分钟线同为手/元。"
+- "复权信息只由 adj_factor 数据集提供，不要把 daily 当成复权价。"
+- "财务数据为长表（每个报告期 + 每个报表项目一行），table 支持 balance / income / cashflow 及其中文名称。"
+- "单次批量上限 100 个 symbol；全市场实时快照按 100 只一批并发抓取。"

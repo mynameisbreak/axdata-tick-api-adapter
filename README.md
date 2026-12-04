@@ -113,7 +113,7 @@ curl http://127.0.0.1:8666/tick/health
 
 ### tick-stock-panel 数据源插件（进程内，无需 HTTP 服务）
 
-除 HTTP 适配层外，本仓库还提供面板原生**数据源插件** [`integrations/tick-panel/axdata_tick/`](./integrations/tick-panel/axdata_tick/)：面板后端以 `runtime: python` 在自身进程内加载 Provider，直接 `import axdata` 调 SDK，**不需要再起 uvicorn，也不需要 `tick-stock-panel.yaml` 里的远程 `url`**。
+除 HTTP 适配层外，本仓库还提供面板原生**数据源插件** [`integrations/tick-panel/axdata_tick/`](./integrations/tick-panel/axdata_tick/)：面板后端以 `runtime: python` 在自身进程内加载 Provider，直接调用 `axdata_core.request_interface`（导入失败才回退 `AxDataClient`），**不需要再起 uvicorn，也不需要 `tick-stock-panel.yaml` 里的远程 `url`**。
 
 | 对比 | HTTP 适配器（`/tick/*`） | 数据源插件 `axdata_tick` |
 |------|--------------------------|--------------------------|
@@ -122,19 +122,22 @@ curl http://127.0.0.1:8666/tick/health
 | 精度 | depth5 仅买一/卖一 | 真五档 `stock_order_book_tdx` |
 | 适用范围 | 跨机/跨容器共享行情 | 单机或同容器部署 |
 
-**安装前提**：`pip install "axdata>=0.1.4"` 到面板后端环境（外部插件不会自动安装依赖）；`adj_factor` / `financial` 另需 AxData 本地数据仓已同步对应表。
+**安装前提**：把 `axdata_core` 与 TDX 源包 `axdata_source_tdx` 放进面板后端环境（外部插件不会自动安装依赖）。通达信接口全部由 `axdata_source_tdx` 提供，缺它时只有 `financial` 可用；`adj_factor` 另需 AxData 本地数据仓已同步该表。
+
+- 标准 Python 后端：`pip install "axdata>=0.1.4"`。
+- 冻结宿主（PyInstaller 桌面版，如 `D:\TSP`）：`python integrations/tick-panel/deploy_frozen_host.py "D:/TSP/_internal"`，脚本会复制三个纯 Python 包并补 `.dist-info`（否则 entry point 发现不到 TDX Provider）。
 
 **安装方式**：
 
 - 目录式：`integrations/tick-panel/axdata_tick/` 复制为面板 `data/plugins/axdata_tick/`，重启后端；
-- ZIP 式：`cd integrations/tick-panel/axdata_tick && zip -r ../axdata_tick-0.1.0.zip .`（`plugin.yaml` 必须在 ZIP 根目录），面板「数据源插件 → 上传插件」安装后重启。
+- ZIP 式：`python integrations/tick-panel/build_zip.py`（`plugin.yaml` 在 ZIP 根目录），面板「数据源插件 → 上传插件」安装后**重启后端**生效。
 
 **支持数据集**：`daily`、`adj_factor`、`minute`、`realtime`、`depth5`、`financial`；单位口径与实现细节见 [插件 README](./integrations/tick-panel/axdata_tick/README.md)（`volume` 手、`amount` 元、`change_pct` 小数制、`datetime` 北京墙钟 naive）。
 
 **离线验证**：
 
 ```bash
-python -m pytest tests/test_axdata_tick_plugin_provider.py -q   # 23 项契约测试，不依赖网络与 Key
+python -m pytest tests/test_axdata_tick_plugin_provider.py -q   # 26 项契约测试，不依赖网络与 Key
 ```
 
 > 源码放在 `integrations/` 而非 `plugins/`：本仓 `.gitignore` 把 `plugins/**` 视为运行时安装目录整体忽略。

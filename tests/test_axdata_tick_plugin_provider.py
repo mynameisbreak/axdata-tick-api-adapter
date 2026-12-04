@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import importlib.util
 import sys
+import types
 from datetime import date, datetime
 from pathlib import Path
 
@@ -77,6 +78,11 @@ class FakeClient:
         self.calls.append((interface, params))
         if interface in self.failures:
             raise RuntimeError(f"{interface} unavailable")
+        if interface == "stock_codes_tdx":
+            # 通达信代码表：冻结宿主无本地仓时用它枚举全市场
+            return FakeFrame(
+                [{"instrument_id": row.get("instrument_id")} for row in self.basics]
+            )
         value = self.payload.get(interface)
         if value is None:
             return FakeFrame([])
@@ -168,7 +174,8 @@ class TestCapabilityDeclaration:
         assert manifest["plugin_api_version"] == 1
         assert manifest["entry"] == "provider:Provider"
         assert manifest["runtime"] == "python"
-        assert manifest["api_key_env"] is None
+        # TSP 的清单校验拒绝 ``api_key_env: null``（要求是文本），故该键整行省略
+        assert manifest.get("api_key_env") is None
         provider = provider_mod.Provider()
         for dataset in manifest["datasets"]:
             assert dataset in provider.config.datasets
@@ -190,6 +197,65 @@ class TestCapabilityDeclaration:
             "test_dataset",
         ):
             assert callable(getattr(provider, method, None)), method
+
+
+class TestCoreCaller:
+    def test_prefers_axdata_core_over_sdk(self, provider_mod, monkeypatch) -> None:
+        """冻结宿主没有 requests：应优先走 axdata_core.request_interface。"""
+
+        called = {}
+
+        def request_interface(interface, **kwargs):
+            called["interface"] = interface
+            called["kwargs"] = kwargs
+
+            class Result:
+                records = [{"trade_time": "2026-12-01T15:00:00+08:00", "close": 9.9}]
+
+            return Result()
+
+        module = types.ModuleType("axdata_core")
+        module.request_interface = request_interface
+        monkeypatch.setitem(sys.modules, "axdata_core", module)
+
+        provider = provider_mod.Provider()
+        frame = provider.get_daily(["600519.SH"])
+        assert called["interface"] == "stock_kline_daily_tdx"
+        assert frame["close"][0] == 9.9
+        assert type(provider_mod._client_holder["client"]).__name__ == "_CoreCaller"
+
+    def test_records_reads_source_result(self, provider_mod) -> None:
+        class Result:
+            records = [{"a": 1}, {"a": 2}]
+
+        rows = provider_mod._records(Result())
+        assert rows == [{"a": 1}, {"a": 2}]
+
+    def test_query_shims_delegate_to_call(self, provider_mod, monkeypatch) -> None:
+        """adj_factor / stock_basic_exchange 与 SDK 同名方法保持同形。"""
+
+        seen: list[tuple[str, dict]] = []
+
+        def request_interface(interface, **kwargs):
+            seen.append((interface, kwargs))
+
+            class Result:
+                records = [{"instrument_id": "600519.SH"}]
+
+            return Result()
+
+        module = types.ModuleType("axdata_core")
+        module.request_interface = request_interface
+        monkeypatch.setitem(sys.modules, "axdata_core", module)
+
+        caller = provider_mod._CoreCaller()
+        caller.adj_factor(ts_code="600519.SH")
+        assert seen[0][0] == "adj_factor"
+        assert seen[0][1]["params"] == {"ts_code": "600519.SH"}
+
+        caller.stock_basic_exchange(fields="instrument_id")
+        assert seen[1][0] == "stock_basic_exchange"
+        assert seen[1][1]["fields"] == ["instrument_id"]
 
 
 class TestDailyMapping:
@@ -314,7 +380,11 @@ class TestRealtimeMapping:
         rows = provider_mod.Provider().get_realtime()
         assert rows
         assert all(row["change_pct"] == pytest.approx(0.01) for row in rows)
-        sent = [params["code"] for _, params in client.calls]
+        sent = [
+            params["code"]
+            for interface, params in client.calls
+            if interface == "stock_realtime_snapshot_tdx"
+        ]
         assert len(sent) == 1  # 5 只 symbol 合并为一次批量快照请求
 
     def test_large_symbol_list_is_chunked(self, provider_mod) -> None:
