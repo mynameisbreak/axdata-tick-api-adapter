@@ -81,7 +81,13 @@ class FakeClient:
         if interface == "stock_codes_tdx":
             # 通达信代码表：冻结宿主无本地仓时用它枚举全市场
             return FakeFrame(
-                [{"instrument_id": row.get("instrument_id")} for row in self.basics]
+                [
+                    {
+                        "instrument_id": row.get("instrument_id"),
+                        "name": row.get("name"),
+                    }
+                    for row in self.basics
+                ]
             )
         value = self.payload.get(interface)
         if value is None:
@@ -258,6 +264,67 @@ class TestCoreCaller:
         assert seen[1][1]["fields"] == ["instrument_id"]
 
 
+class TestNameEnrichment:
+    def test_realtime_rows_get_names_from_code_table(self, provider_mod) -> None:
+        """通达信快照不带名称：回填后 rows 里应出现简称，且名称表只拉一次。"""
+
+        codes = ["600519.SH"]
+        snapshot = FakeFrame(
+            [
+                {
+                    "instrument_id": "600519.SH",
+                    "last_price": 1507.31,
+                    "pre_close": 1485.0,
+                    "open": 1489.88,
+                    "high": 1508.66,
+                    "low": 1472.8,
+                    "volume": 18661,
+                    "amount": 2.788e9,
+                    "change_pct": 1.502357,
+                    "change": 22.31,
+                }
+            ]
+        )
+        client = FakeClient(
+            payload={"stock_realtime_snapshot_tdx": snapshot},
+            basics=[{"instrument_id": "600519.SH", "name": "贵州茅台"}],
+        )
+        _install(provider_mod, client)
+        provider_mod.reset_client()
+        _install(provider_mod, client)
+
+        rows = provider_mod.Provider().get_realtime_symbols(codes)
+        assert rows and rows[0]["name"] == "贵州茅台"
+
+        provider_mod.Provider().get_realtime_symbols(codes)
+        code_calls = [
+            name for name, _ in client.calls if name == "stock_codes_tdx"
+        ]
+        assert len(code_calls) == 1  # 第二次命中 TTL 缓存
+
+    def test_missing_name_stays_none(self, provider_mod) -> None:
+        provider_mod.reset_client()
+        snapshot = FakeFrame(
+            [
+                {
+                    "instrument_id": "000001.SZ",
+                    "last_price": 10.1,
+                    "pre_close": 10.0,
+                    "open": 10.0,
+                    "high": 10.2,
+                    "low": 9.9,
+                    "volume": 100,
+                }
+            ]
+        )
+        client = FakeClient(
+            payload={"stock_realtime_snapshot_tdx": snapshot}, basics=[]
+        )
+        _install(provider_mod, client)
+        rows = provider_mod.Provider().get_realtime_symbols(["000001.SZ"])
+        assert rows and rows[0]["name"] is None
+
+
 class TestDailyMapping:
     def test_columns_and_units(self, provider_mod) -> None:
         client = FakeClient(payload={"stock_kline_daily_tdx": _daily_bars()})
@@ -393,7 +460,11 @@ class TestRealtimeMapping:
         _install(provider_mod, client)
 
         provider_mod.Provider().get_realtime_symbols(symbols)
-        assert len(client.calls) == 2  # 100 + 20
+        snapshots = [
+            params for interface, params in client.calls
+            if interface == "stock_realtime_snapshot_tdx"
+        ]
+        assert len(snapshots) == 2  # 100 + 20
 
     def test_soft_failure_shapes(self, provider_mod) -> None:
         client = FakeClient(failures=("stock_basic_exchange",))

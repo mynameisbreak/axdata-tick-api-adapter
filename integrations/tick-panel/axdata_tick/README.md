@@ -3,6 +3,8 @@
 进程内数据源插件：面板后端直接调用 AxData 的 `axdata_core.request_interface`，
 **不额外起 HTTP 服务**，也不需要 `requests`/FastAPI。
 
+> `realtime` 行的 `name`（股票简称）由 `stock_codes_tdx` 回填，进程内按 1 小时 TTL 缓存；快照本身不带名称。
+
 ## 一、运行形态
 
 ```

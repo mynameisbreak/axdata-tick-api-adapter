@@ -28,6 +28,7 @@ import logging
 import math
 import os
 import threading
+import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
@@ -121,6 +122,11 @@ _STATEMENTS = {
 
 _client_holder: dict[str, Any] = {}
 _client_lock = threading.Lock()
+
+#: 股票简称缓存（stock_codes_tdx 约 5000 行，按 TTL 复用，避免每次快照都重拉）
+_NAME_TTL_SECONDS = 3600.0
+_name_cache: dict[str, Any] = {"map": {}, "at": 0.0}
+_name_lock = threading.Lock()
 
 
 def _provider_error_class() -> type[Exception]:
@@ -365,6 +371,9 @@ def reset_client() -> None:
 
     with _client_lock:
         client = _client_holder.pop("client", None)
+    with _name_lock:
+        _name_cache["map"] = {}
+        _name_cache["at"] = 0.0
     close = getattr(client, "close", None)
     if callable(close):
         try:
@@ -409,8 +418,38 @@ def _run_parallel(
     return data, failed
 
 
+def _name_map(client: Any) -> dict[str, str]:
+    """股票简称映射（``instrument_id -> name``），带进程内 TTL 缓存。
+
+    通达信快照本身不带名称，面板列表要显示简称就得回填。``stock_codes_tdx``
+    一次约 5000 行，按 1 小时复用；刷新失败时沿用旧缓存，不阻塞行情。
+    """
+
+    with _name_lock:
+        cached: dict[str, str] = dict(_name_cache["map"])
+        fresh = time.monotonic() - float(_name_cache["at"]) < _NAME_TTL_SECONDS
+    if cached and fresh:
+        return cached
+    try:
+        rows = _list_instruments_rows(client, ["instrument_id", "name"])
+    except Exception as exc:  # pragma: no cover - 网络异常
+        logger.debug("axdata 名称表刷新失败，沿用旧缓存：%s", exc)
+        return cached
+    names = {
+        str(row.get("instrument_id")): str(row.get("name"))
+        for row in rows
+        if row.get("instrument_id") and row.get("name")
+    }
+    if names:
+        with _name_lock:
+            _name_cache["map"] = names
+            _name_cache["at"] = time.monotonic()
+        return names
+    return cached
+
+
 def _snapshot_row(
-    row: dict[str, Any], *, fallback_symbol: str
+    row: dict[str, Any], *, fallback_symbol: str, name: str | None = None
 ) -> dict[str, Any] | None:
     """把快照行映射成面板 realtime 契约行（change_pct 转小数制）。
 
@@ -432,7 +471,7 @@ def _snapshot_row(
     turnover = row.get("short_turnover")
     return {
         "symbol": row.get("instrument_id") or fallback_symbol,
-        "name": row.get("name"),
+        "name": row.get("name") or name,
         "last_price": row.get("last_price"),
         "prev_close": row.get("pre_close"),
         "open": row.get("open"),
@@ -906,8 +945,13 @@ class Provider:
             code=codes if len(codes) > 1 else codes[0],
             fields=_SNAPSHOT_FIELDS,
         )
+        name_map = _name_map(client)
         mapped = (
-            _snapshot_row(row, fallback_symbol=str(row.get("instrument_id") or ""))
+            _snapshot_row(
+                row,
+                fallback_symbol=str(row.get("instrument_id") or ""),
+                name=name_map.get(str(row.get("instrument_id") or "")),
+            )
             for row in _records(result)
         )
         return [row for row in mapped if row is not None]
