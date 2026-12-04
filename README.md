@@ -111,6 +111,34 @@ curl http://127.0.0.1:8666/tick/health
 - 当前同步点：AxData `f8ce3ce`（v0.1.4，2026-09-16），记录在 `.upstream-sync.json`
 - 冲突策略：三方比较（baseline / 本地 / 上游）后，本地适配层（`/tick/*`、面板配置、部署脚本、README）与上游同改的文件只报告不覆盖，人工合并后重跑
 
+### tick-stock-panel 数据源插件（进程内，无需 HTTP 服务）
+
+除 HTTP 适配层外，本仓库还提供面板原生**数据源插件** [`integrations/tick-panel/axdata_tick/`](./integrations/tick-panel/axdata_tick/)：面板后端以 `runtime: python` 在自身进程内加载 Provider，直接 `import axdata` 调 SDK，**不需要再起 uvicorn，也不需要 `tick-stock-panel.yaml` 里的远程 `url`**。
+
+| 对比 | HTTP 适配器（`/tick/*`） | 数据源插件 `axdata_tick` |
+|------|--------------------------|--------------------------|
+| 部署形态 | 独立进程 + 面板远程调用 | 面板进程内加载 |
+| 依赖 | 适配器进程装 AxData | **面板后端环境**装 `axdata` |
+| 精度 | depth5 仅买一/卖一 | 真五档 `stock_order_book_tdx` |
+| 适用范围 | 跨机/跨容器共享行情 | 单机或同容器部署 |
+
+**安装前提**：`pip install "axdata>=0.1.4"` 到面板后端环境（外部插件不会自动安装依赖）；`adj_factor` / `financial` 另需 AxData 本地数据仓已同步对应表。
+
+**安装方式**：
+
+- 目录式：`integrations/tick-panel/axdata_tick/` 复制为面板 `data/plugins/axdata_tick/`，重启后端；
+- ZIP 式：`cd integrations/tick-panel/axdata_tick && zip -r ../axdata_tick-0.1.0.zip .`（`plugin.yaml` 必须在 ZIP 根目录），面板「数据源插件 → 上传插件」安装后重启。
+
+**支持数据集**：`daily`、`adj_factor`、`minute`、`realtime`、`depth5`、`financial`；单位口径与实现细节见 [插件 README](./integrations/tick-panel/axdata_tick/README.md)（`volume` 手、`amount` 元、`change_pct` 小数制、`datetime` 北京墙钟 naive）。
+
+**离线验证**：
+
+```bash
+python -m pytest tests/test_axdata_tick_plugin_provider.py -q   # 23 项契约测试，不依赖网络与 Key
+```
+
+> 源码放在 `integrations/` 而非 `plugins/`：本仓 `.gitignore` 把 `plugins/**` 视为运行时安装目录整体忽略。
+
 ---
 
 ## 附：上游 AxData 项目说明
