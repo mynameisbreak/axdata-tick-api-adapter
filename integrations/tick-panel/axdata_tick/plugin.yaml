@@ -1,0 +1,54 @@
+name: axdata_tick
+display_name: AxData（通达信实时 + 本地数据仓）
+version: 0.1.0
+plugin_api_version: 1
+runtime: python
+entry: provider:Provider
+check: provider:check
+requires_app: ">=0.3.24"
+requires_python: ">=3.11"
+platforms:
+  - any
+requires:
+  - "polars>=0.20"
+  - "pandas>=2.0"
+datasets:
+  - daily
+  - adj_factor
+  - minute
+  - realtime
+  - depth5
+  - financial
+api_key_env: null
+hidden: false
+install_hint: |
+  本插件在面板后端进程内直接调用 axdata SDK，不需要额外运行 HTTP 服务。
+
+  1. 在面板后端所在 Python 环境安装 SDK：pip install axdata
+  2. realtime / minute / daily / depth5 / financial 只走网络行情源，无需本地数据仓
+  3. adj_factor 读取 AxData 本地 parquet 数据仓：设置 AXDATA_DATA_DIR（或
+     AXDATA_DATA_ROOT）指向 data 目录，并用 axdata 的采集命令同步 adj_factor 表；
+     数据仓未就绪时该数据集返回空表，不影响其他数据集
+  4. 安装 ZIP 后重启面板后端使其生效
+description: |
+  AxData 是一套本地优先的量化数据平台，同时提供通达信实时行情与本地 parquet 数据仓。
+  本插件把它接成 tick-stock-panel 的进程内数据源，不再需要单独的 FastAPI 适配服务。
+
+  | 数据集 | 来源接口 | 说明 |
+  | --- | --- | --- |
+  | realtime | stock_realtime_snapshot_tdx / index_realtime_snapshot_tdx | 全市场快照，change_pct 已转小数制 |
+  | daily | stock_kline_daily_tdx（指数走 index_kline_tdx） | 不复权原始价，volume 手、amount 元 |
+  | minute | stock_kline_minute_tdx | 1/5/15/30/60 分钟 K，历史约 90 个交易日 |
+  | adj_factor | 本地 adj_factor 表 | 累积因子还原为除权事件 |
+  | depth5 | stock_order_book_tdx | 真实五档盘口 |
+  | financial | stock_financial_report_sina | 资产负债表 / 利润表 / 现金流量表长表 |
+usage_notes: |
+  - symbol 一律带后缀：600519.SH、000001.SZ、830799.BJ。
+  - change_pct 输出小数制（-0.01 表示 -1%）；SDK 原始值为百分数，插件已 /100。
+  - daily 为不复权价，volume 单位为手，amount 单位为元；分钟线同为手/元。
+  - 复权信息只由 adj_factor 数据集提供，请不要把 daily 当成复权价。
+  - 财务数据为长表（每个报告期 + 每个报表项目一行），table 支持
+    balance / income / cashflow 及其中文名称。
+  - 单次批量上限 100 个 symbol；全市场实时快照按 100 只一批并发抓取。
+homepage: https://github.com/electkismet/AxData
+homepage_label: AxData 上游仓库
